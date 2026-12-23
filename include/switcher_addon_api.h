@@ -26,6 +26,11 @@ typedef void (VTRPON_SWITCHER_ADDON_CALL *VtrPonInputWake)(void *context);
 typedef int (VTRPON_SWITCHER_ADDON_CALL *VtrPonWatchInputFn)(
     void *instance, VtrPonInputWake wake, void *context);
 
+// Optional vtrpon_switcher_get_ip_v1. Returns the connected device's own
+// address, never the requested address. Required for LAN, unused for USB.
+typedef int (VTRPON_SWITCHER_ADDON_CALL *VtrPonGetIpFn)(
+    void *instance, char *ipUtf8, uint32_t ipCapacity);
+
 typedef struct VtrPonSwitcherAddonApiV1 {
   uint32_t abiVersion;
   uint32_t structSize;

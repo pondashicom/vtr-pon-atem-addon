@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include <Unknwn.h>
+#include <wrl/implements.h>
 
 #include "BMDSwitcherAPI.h"
 
@@ -58,7 +59,7 @@ std::string connectFailureMessage(BMDSwitcherConnectToFailure reason,
   case bmdSwitcherConnectToFailureStateSyncTimedOut:
     return "The ATEM switcher state synchronization timed out.";
   default:
-    return "The ATEM USB connection failed.";
+    return usbOnly ? "The ATEM USB connection failed." : "The ATEM IP connection failed.";
   }
 }
 
@@ -147,6 +148,17 @@ private:
 };
 #undef VTRPON_COM_CALL
 
+// The SDK can retain cached state after the Ethernet link is lost.
+class LinkObserver final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IBMDSwitcherCallback> {
+public:
+  HRESULT STDMETHODCALLTYPE Notify(BMDSwitcherEventType event, BMDSwitcherVideoMode) override {
+    if (event == bmdSwitcherEventTypeDisconnected) disconnected.store(true);
+    return S_OK;
+  }
+  std::atomic_bool disconnected{false};
+};
+
 class AtemDevice {
 public:
   ~AtemDevice() { close(); }
@@ -186,6 +198,11 @@ public:
     }
 
     const std::wstring address = utf8ToWide(deviceAddressUtf8);
+    if (deviceAddressUtf8 && *deviceAddressUtf8 && address.empty()) {
+      error = "Invalid ATEM network address.";
+      close();
+      return false;
+    }
     BSTR addressBstr =
         SysAllocStringLen(address.data(), static_cast<UINT>(address.size()));
     if (!addressBstr) {
@@ -198,10 +215,22 @@ public:
         bmdSwitcherConnectToFailureNoResponse;
     result = discovery_->ConnectTo(addressBstr, &switcher_, &failureReason);
     SysFreeString(addressBstr);
-    if (FAILED(result)) {
+    if (result != S_OK || !switcher_) {
       error = connectFailureMessage(failureReason, address.empty());
       close();
       return false;
+    }
+
+    if (!address.empty()) {
+      auto link = Microsoft::WRL::Make<LinkObserver>();
+      if (!link || switcher_->AddCallback(link.Get()) != S_OK) {
+        error = "Could not monitor the ATEM connection.";
+        close();
+        return false;
+      }
+      link_ = link;
+      switcher_->QueryInterface(IID_IBMDSwitcherIdentityInformation,
+                                 reinterpret_cast<void **>(&identity_));
     }
 
     IBMDSwitcherMixEffectBlockIterator *iterator = nullptr;
@@ -244,6 +273,11 @@ public:
       observer_ = nullptr;
     }
     releaseCom(mixEffectBlock_);
+    releaseCom(identity_);
+    if (link_) {
+      switcher_->RemoveCallback(link_.Get());
+      link_.Reset();
+    }
     releaseCom(switcher_);
     releaseCom(discovery_);
     pendingFtb_ = false;
@@ -251,6 +285,18 @@ public:
       CoUninitialize();
       comInitialized_ = false;
     }
+  }
+
+  bool ipAddress(char *ip, uint32_t capacity) const {
+    if (!identity_ || !link_ || link_->disconnected.load() || !ip || !capacity)
+      return false;
+    BSTR value = nullptr;
+    const HRESULT result = identity_->GetIpAddress(&value);
+    const auto address = result == S_OK ? wideToUtf8(value) : std::string{};
+    SysFreeString(value);
+    if (address.empty() || address.size() >= capacity) return false;
+    writeMessage(ip, capacity, address);
+    return true;
   }
 
   bool productName(std::string &name, std::string &error) const {
@@ -384,6 +430,8 @@ private:
   bool desiredFtb_ = false;
   IBMDSwitcherDiscovery *discovery_ = nullptr;
   IBMDSwitcher *switcher_ = nullptr;
+  IBMDSwitcherIdentityInformation *identity_ = nullptr;
+  Microsoft::WRL::ComPtr<LinkObserver> link_;
   ProgramObserver *observer_ = nullptr;
   IBMDSwitcherMixEffectBlock *mixEffectBlock_ = nullptr;
 };
@@ -512,6 +560,11 @@ const VtrPonSwitcherAddonApiV1 kApi{
 };
 
 } // namespace
+
+extern "C" VTRPON_SWITCHER_ADDON_EXPORT int VTRPON_SWITCHER_ADDON_CALL
+vtrpon_switcher_get_ip_v1(void *instance, char *ip, uint32_t capacity) {
+  return instance && static_cast<AtemDevice *>(instance)->ipAddress(ip, capacity);
+}
 
 extern "C" VTRPON_SWITCHER_ADDON_EXPORT int VTRPON_SWITCHER_ADDON_CALL
 vtrpon_switcher_watch_input_v1(void *instance, VtrPonInputWake wake, void *context) {
