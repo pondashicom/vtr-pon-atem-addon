@@ -7,6 +7,9 @@
 #include "BMDSwitcherAPI.h"
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <new>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -91,6 +94,59 @@ std::string wideToUtf8(const wchar_t *text) {
   return utf8;
 }
 
+// No SDK calls or UI work on the SDK callback thread. Detach synchronizes
+// with the last post before the host destroys its receiver.
+#ifdef _WIN32
+#define VTRPON_COM_CALL STDMETHODCALLTYPE
+#else
+#define VTRPON_COM_CALL
+#endif
+class ProgramObserver final : public IBMDSwitcherMixEffectBlockCallback {
+public:
+  ProgramObserver(VtrPonInputWake wake, void *context)
+      : wake_(wake), context_(context) {}
+  HRESULT VTRPON_COM_CALL QueryInterface(REFIID iid, void **out) override {
+    if (!out) return E_INVALIDARG;
+    *out = nullptr;
+#ifdef _WIN32
+    if (iid != __uuidof(IUnknown) && iid != IID_IBMDSwitcherMixEffectBlockCallback)
+#else
+    const auto unknown = CFUUIDGetUUIDBytes(IUnknownUUID);
+    const auto callback = IID_IBMDSwitcherMixEffectBlockCallback;
+    if (std::memcmp(&iid, &unknown, sizeof(iid)) != 0 &&
+        std::memcmp(&iid, &callback, sizeof(iid)) != 0)
+#endif
+      return E_NOINTERFACE;
+    *out = static_cast<IBMDSwitcherMixEffectBlockCallback *>(this);
+    AddRef();
+    return S_OK;
+  }
+  ULONG VTRPON_COM_CALL AddRef() override { return ++refs_; }
+  ULONG VTRPON_COM_CALL Release() override {
+    const ULONG remaining = --refs_;
+    if (!remaining) delete this;
+    return remaining;
+  }
+  HRESULT VTRPON_COM_CALL Notify(BMDSwitcherMixEffectBlockEventType event) override {
+    if (event == bmdSwitcherMixEffectBlockEventTypeProgramInputChanged) {
+      std::lock_guard lock(mutex_);
+      if (wake_) wake_(context_);
+    }
+    return S_OK;
+  }
+  void detach() {
+    std::lock_guard lock(mutex_);
+    wake_ = nullptr;
+    context_ = nullptr;
+  }
+private:
+  std::atomic<ULONG> refs_{1};
+  std::mutex mutex_;
+  VtrPonInputWake wake_;
+  void *context_;
+};
+#undef VTRPON_COM_CALL
+
 class AtemDevice {
 public:
   ~AtemDevice() { close(); }
@@ -167,7 +223,26 @@ public:
     return true;
   }
 
+  bool watch(VtrPonInputWake wake, void *context) {
+    if (!mixEffectBlock_ || observer_ || !wake) return false;
+    auto *observer = new (std::nothrow) ProgramObserver(wake, context);
+    if (!observer) return false;
+    if (mixEffectBlock_->AddCallback(observer) != S_OK) {
+      observer->detach();
+      observer->Release();
+      return false;
+    }
+    observer_ = observer;
+    return true;
+  }
+
   void close() {
+    if (observer_) {
+      observer_->detach();
+      mixEffectBlock_->RemoveCallback(observer_);
+      observer_->Release();
+      observer_ = nullptr;
+    }
     releaseCom(mixEffectBlock_);
     releaseCom(switcher_);
     releaseCom(discovery_);
@@ -309,6 +384,7 @@ private:
   bool desiredFtb_ = false;
   IBMDSwitcherDiscovery *discovery_ = nullptr;
   IBMDSwitcher *switcher_ = nullptr;
+  ProgramObserver *observer_ = nullptr;
   IBMDSwitcherMixEffectBlock *mixEffectBlock_ = nullptr;
 };
 
@@ -436,6 +512,11 @@ const VtrPonSwitcherAddonApiV1 kApi{
 };
 
 } // namespace
+
+extern "C" VTRPON_SWITCHER_ADDON_EXPORT int VTRPON_SWITCHER_ADDON_CALL
+vtrpon_switcher_watch_input_v1(void *instance, VtrPonInputWake wake, void *context) {
+  return instance && static_cast<AtemDevice *>(instance)->watch(wake, context);
+}
 
 extern "C" VTRPON_SWITCHER_ADDON_EXPORT const VtrPonSwitcherAddonApiV1 *
     VTRPON_SWITCHER_ADDON_CALL

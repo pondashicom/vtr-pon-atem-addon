@@ -20,6 +20,12 @@
 extern "C" {
 #endif
 
+// Optional v1 extension, resolved independently of the unchanged ABI table.
+// close() detaches the listener synchronously. The callback only posts work.
+typedef void (VTRPON_SWITCHER_ADDON_CALL *VtrPonInputWake)(void *context);
+typedef int (VTRPON_SWITCHER_ADDON_CALL *VtrPonWatchInputFn)(
+    void *instance, VtrPonInputWake wake, void *context);
+
 typedef struct VtrPonSwitcherAddonApiV1 {
   uint32_t abiVersion;
   uint32_t structSize;
