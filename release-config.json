@@ -1,6 +1,6 @@
 {
   "id": "vtr-pon-atem-addon",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "folder": "switcher-addons",
   "contract": "switcher-addon-abi-v1",
   "runtimeStatus": true,

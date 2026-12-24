@@ -1,4 +1,4 @@
-# 配布条件・第三者通知 — 0.3.0
+# 配布条件・第三者通知 — 0.3.1
 
 ## 自作コード
 
@@ -16,7 +16,7 @@ ATEM Software、NDI Runtime／Tools、Desktop Video、利用者のVST3プラグ�
 
 ## 生成元と境界
 
-使用するSDKは Blackmagic Switchers SDK 10.4。配置は `switcher-addons/vtr-pon-atem-addon.dll`、実行契約は `switcher-addon-abi-v1`、Runtime Status v1です。DeckLinkの追加Output ABIはv1です。
+使用するSDKは Blackmagic Switchers SDK 10.4。配置は `switcher-addons/vtr-pon-atem-addon.dll`、実行契約は `switcher-addon-abi-v1`、Runtime Status v1です。
 
 SDK本体、生成ヘッダー、IDL、サンプル、テストDLL、デバッグ情報、ベンダーRuntime、他者のプラグインは配布しません。SDK由来の必要なコード・通知と、次項の同梱依存の条件を自作MITと区別します。
 
